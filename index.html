@@ -307,7 +307,25 @@
     max-width:640px;width:100%;margin:0 auto;padding:16px 20px 30px;
   }
   .test-words{font-family:var(--serif);font-size:21px;line-height:1.9;max-width:32em}
+  .steps-rail{
+    flex:none;display:flex;align-items:center;justify-content:center;
+    padding:2px 24px 12px;max-width:640px;margin:0 auto;width:100%;
+  }
+  .step-dot{
+    width:36px;height:36px;border-radius:50%;flex:none;
+    border:2px solid var(--ink-faint);color:var(--ink-faint);
+    font-weight:700;font-size:16px;display:flex;align-items:center;justify-content:center;
+    font-variant-numeric:tabular-nums;background:var(--paper);
+  }
+  .step-dot.cur{border-color:var(--red);color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+  .step-dot.done{background:var(--red);border-color:var(--red);color:var(--paper)}
+  .step-dot.locked{opacity:.4}
+  .step-line{height:3px;background:var(--card-edge);flex:1;max-width:90px}
+  .step-line.on{background:var(--red)}
   .t-word{margin-right:.32em;display:inline-block}
+  .t-word.todo{color:var(--ink-soft)}
+  .t-word.cue:not(.blank){background:var(--red-soft);border-radius:4px}
+  .t-word.missed{color:var(--red)}
   .t-word.blank{
     color:transparent;user-select:none;
     background:linear-gradient(to top, var(--rule-blue-faint) 0 3px, transparent 3px);
@@ -413,6 +431,7 @@
     <span class="t-ref" id="t-ref"></span>
     <button class="btn quiet" id="t-restart">Restart</button>
   </div>
+  <div class="steps-rail" id="t-rail"></div>
   <div class="test-progress"><div class="fill" id="t-fill"></div></div>
   <div class="test-body" id="t-body">
     <div class="test-words" id="t-words"></div>
@@ -632,7 +651,9 @@ function verseCard(v, isDaily){
   detailBtn.addEventListener("click",function(e){ e.stopPropagation(); openVerseSheet(v.id); });
   foot.appendChild(detailBtn);
 
-  var testBtn=el('<button class="btn quiet" style="color:var(--red)" aria-label="First-letter test">&#9000; Test</button>');
+  var stepN=v.step||0;
+  var testBtn=el('<button class="btn quiet" style="color:var(--red)" aria-label="First-letter test">&#9000; Test'+
+    (stepN>=3?" &#9733;":stepN>0?" &middot; step "+(stepN+1):"")+'</button>');
   testBtn.addEventListener("click",function(e){ e.stopPropagation(); startTest(v.id); });
   foot.appendChild(testBtn);
 
@@ -858,6 +879,7 @@ function renderBox(){
   root.appendChild(el('<details class="help"><summary>How the box works</summary>'+
     '<p>Each day you recite the verses behind four dividers: <b>Daily</b>, <b>Odd or Even</b> (matching the date), the <b>day of the week</b>, and the <b>date of the month</b>. Only the Daily passage is new; everything else is review.</p>'+
     '<p>Read the Daily passage aloud once each day until the whole family can say it confidently — then tap <b>Mastered &rarr; Advance</b>. It moves to Odd or Even, a card from there moves back to a weekday, and a weekday card moves back to a numbered slot. A new verse takes its place, and every verse you know keeps coming around: every other day, weekly, then monthly.</p>'+
+    '<p>The <b>&#9000; Test</b> button on every card checks memory in three steps, typing the first letter of each word: step 1 while reading the text, step 2 with half the words hidden, step 3 entirely from memory. Score 90% or better to unlock the next step; missed words show in red. Three steps done = mastered &#9733;.</p>'+
     '<p>Based on the Simply Charlotte Mason Scripture Memory System.</p>'+
     '<p style="font-size:12px">Scripture quotations marked "ESV" are from the ESV&reg; Bible (The Holy Bible, English Standard Version&reg;), &copy; 2001 by Crossway. Used by permission. All rights reserved.</p></details>'));
 }
@@ -929,31 +951,54 @@ function firstLetter(word){
   var m = word.match(/[a-z0-9]/i);
   return m ? m[0].toLowerCase() : null;
 }
-function startTest(verseId){
+var LEVEL_NAMES={1:"Step 1 · type while reading",2:"Step 2 · half from memory",3:"Step 3 · all from memory"};
+function unlockedLevel(v){ return Math.min((v.step||0)+1,3); }
+
+function startTest(verseId, level){
   var v = byId(verseId); if(!v) return;
-  test = { verseId: verseId, tokens: [], idx: 0, misses: 0, missRun: 0 };
+  level = level || unlockedLevel(v);
+  test = { verseId: verseId, level: level, tokens: [], idx: 0, misses: 0, missRun: 0 };
   document.getElementById("t-ref").textContent = v.ref;
   document.getElementById("t-done-host").innerHTML = "";
   document.getElementById("t-hint").style.display = "";
   var host = document.getElementById("t-words");
   host.innerHTML = "";
+  var ti = 0;
   v.text.split(/\n/).forEach(function(line, li){
     if(li>0) host.appendChild(document.createElement("br"));
     line.split(/\s+/).forEach(function(w){
       if(!w) return;
       var f = firstLetter(w);
-      var span = el('<span class="t-word blank">'+esc(w)+'</span>');
+      var span = el('<span class="t-word">'+esc(w)+'</span>');
       host.appendChild(span);
-      if(f===null){ /* pure punctuation token: shown from the start */
-        span.classList.remove("blank");
-      }else{
-        test.tokens.push({ txt:w, first:f, el:span, revealed:false });
-      }
+      if(f===null){ return; } /* pure punctuation token: shown from the start */
+      /* step 1: everything visible · step 2: every other word hidden · step 3: all hidden */
+      var blank = level===3 || (level===2 && ti%2===1);
+      span.classList.add(blank ? "blank" : "todo");
+      test.tokens.push({ txt:w, first:f, el:span, blank:blank, missed:false });
+      ti++;
     });
   });
+  renderRail(v);
   updateTestUI();
   document.getElementById("test-screen").classList.add("open");
   focusGhost();
+}
+function renderRail(v){
+  var host=document.getElementById("t-rail");
+  host.innerHTML="";
+  var unlocked=unlockedLevel(v);
+  for(var n=1;n<=3;n++){
+    (function(n){
+      if(n>1) host.appendChild(el('<span class="step-line'+(n<=test.level?" on":"")+'"></span>'));
+      var cls="step-dot"+((v.step||0)>=n?" done":"")+(n===test.level?" cur":"")+(n>unlocked?" locked":"");
+      var d=el('<button class="'+cls+'" aria-label="Step '+n+'">'+n+'</button>');
+      if(n<=unlocked && n!==test.level){
+        d.addEventListener("click",function(){ startTest(v.id, n); });
+      }
+      host.appendChild(d);
+    })(n);
+  }
 }
 function focusGhost(){
   var inp=document.getElementById("t-input");
@@ -967,17 +1012,17 @@ function updateTestUI(){
   var pct = Math.round(100*test.idx/test.tokens.length);
   document.getElementById("t-fill").style.width = pct+"%";
   document.getElementById("t-stat").textContent =
-    test.idx+" / "+test.tokens.length+" words"+(test.misses?" · "+test.misses+" miss"+(test.misses===1?"":"es"):"");
+    LEVEL_NAMES[test.level]+" · "+test.idx+" / "+test.tokens.length+
+    (test.misses?" · "+test.misses+" miss"+(test.misses===1?"":"es"):"");
   if(t && t.el.scrollIntoView) t.el.scrollIntoView({block:"center", behavior:"smooth"});
 }
 function revealCurrent(asHint){
   var t=currentToken(); if(!t) return;
-  t.el.classList.remove("blank","miss","cue");
-  t.el.classList.add("reveal");
-  t.el.innerHTML=esc(t.txt);
-  t.revealed=true;
+  if(asHint){ test.misses++; t.missed=true; }
+  t.el.classList.remove("blank","todo","miss","cue");
+  if(t.blank){ t.el.classList.add("reveal"); t.el.innerHTML=esc(t.txt); }
+  if(t.missed) t.el.classList.add("missed"); /* missed words stay red */
   test.idx++; test.missRun=0;
-  if(asHint) test.misses++;
   if(test.idx>=test.tokens.length) finishTest(); else updateTestUI();
 }
 function testKey(ch){
@@ -985,33 +1030,53 @@ function testKey(ch){
   if(ch.toLowerCase()===t.first){
     revealCurrent(false);
   }else{
-    test.misses++; test.missRun++;
+    test.misses++; test.missRun++; t.missed=true;
     t.el.classList.remove("miss");
     void t.el.offsetWidth; /* restart shake */
     t.el.classList.add("miss");
-    if(test.missRun>=3){
+    if(test.missRun>=3 && t.blank){
       /* show the first letter as a hint inside the blank */
       t.el.innerHTML='<span class="hint-letter">'+esc(t.txt.charAt(0))+'</span>'+esc(t.txt.slice(1));
     }
     updateTestUI();
   }
 }
+var PASS_ACC=90;
 function finishTest(){
   var v=byId(test.verseId);
   var total=test.tokens.length;
   var acc=Math.max(0, Math.round(100*(total-test.misses)/total));
-  var praise = test.misses===0 ? "Perfect! Word for word." :
-               acc>=90 ? "Nearly flawless — "+test.misses+" miss"+(test.misses===1?"":"es")+"." :
-               "Good practice — "+test.misses+" misses. Try it again!";
-  if(!isDone(v.id)){ doneSet().push(v.id); v.lastRecited=todayKey(); v.count=(v.count||0)+1; save(); }
+  var passed = acc>=PASS_ACC;
+  var prevStep = v.step||0;
+  var steppedUp = false;
+  if(passed && test.level===prevStep+1 && prevStep<3){ v.step=prevStep+1; steppedUp=true; }
+  if(!isDone(v.id)){ doneSet().push(v.id); v.lastRecited=todayKey(); v.count=(v.count||0)+1; }
+  save();
+
+  var title, msg;
+  if(steppedUp && v.step>=3){
+    title="&#9733; Mastered!";
+    msg="Word for word from memory — this verse is yours."+
+        (v.slot==="daily" ? " Tap <b>Mastered &rarr; Advance</b> on its card to move it along in the box." : "");
+  }else if(steppedUp){
+    title="&#10003; Step "+test.level+" complete";
+    msg="Step "+(test.level+1)+" unlocked — "+(test.level===1?"next time half the words are hidden.":"next time it's all from memory.");
+  }else if(passed){
+    title=test.misses===0?"&#10003; Perfect!":"&#10003; Well done";
+    msg=test.misses===0?"Not a single miss.":"Just "+test.misses+" miss"+(test.misses===1?"":"es")+".";
+  }else{
+    title="Good practice";
+    msg=test.misses+" misses — the red words are the tricky ones. You need "+PASS_ACC+"% to move up. Try again!";
+  }
   document.getElementById("t-fill").style.width="100%";
-  document.getElementById("t-stat").textContent=total+" / "+total+" words · "+acc+"% ";
+  document.getElementById("t-stat").textContent=LEVEL_NAMES[test.level]+" · "+acc+"% · "+total+" words";
   document.getElementById("t-hint").style.display="none";
   var host=document.getElementById("t-done-host");
-  host.innerHTML='<div class="test-done"><h3>'+(test.misses===0?"&#10003; Perfect!":"&#10003; Finished")+'</h3>'+
-    '<p>'+praise+' Marked as recited for today.</p>'+
-    '<button class="btn good" id="t-again">Test again</button> '+
+  host.innerHTML='<div class="test-done"><h3>'+title+'</h3>'+
+    '<p>'+msg+' Marked as recited for today.</p>'+
+    '<button class="btn good" id="t-again">'+(steppedUp&&v.step<3?"Try step "+(test.level+1):"Test again")+'</button> '+
     '<button class="btn" id="t-finish">Done</button></div>';
+  renderRail(v);
   host.querySelector("#t-again").addEventListener("click",function(){ startTest(v.id); });
   host.querySelector("#t-finish").addEventListener("click", closeTest);
   host.scrollIntoView({block:"end", behavior:"smooth"});
